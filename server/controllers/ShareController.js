@@ -19,6 +19,17 @@ const ShareManager = require('../managers/ShareManager')
  * @typedef {Request & RequestUserObject} RequestWithUser
  */
 
+/**
+ * Share session id from cookie
+ *
+ * @param {Request} req
+ * @returns {string|null}
+ */
+function getShareSessionId(req) {
+  const shareSessionId = req.cookies?.share_session_id
+  return typeof shareSessionId === 'string' && shareSessionId !== '' ? shareSessionId : null
+}
+
 class ShareController {
   constructor() {}
 
@@ -35,7 +46,8 @@ class ShareController {
   async getMediaItemShareBySlug(req, res) {
     const { slug } = req.params
     // Optional start time
-    let startTime = req.query.t && !isNaN(req.query.t) ? Math.max(0, parseInt(req.query.t)) : 0
+    const startTimeQuery = req.query.t
+    let startTime = typeof startTimeQuery === 'string' && startTimeQuery !== '' && !isNaN(startTimeQuery) ? Math.max(0, parseInt(startTimeQuery)) : 0
 
     const mediaItemShare = ShareManager.findBySlug(slug)
     if (!mediaItemShare) {
@@ -47,12 +59,13 @@ class ShareController {
       return res.status(404).send('Media item share not found')
     }
 
-    if (req.cookies.share_session_id) {
-      const playbackSession = ShareManager.findPlaybackSessionBySessionId(req.cookies.share_session_id)
+    const shareSessionIdCookie = getShareSessionId(req)
+    if (shareSessionIdCookie) {
+      const playbackSession = ShareManager.findPlaybackSessionBySessionId(shareSessionIdCookie)
 
       if (playbackSession) {
         if (mediaItemShare.id === playbackSession.mediaItemShareId) {
-          Logger.debug(`[ShareController] Found share playback session ${req.cookies.share_session_id}`)
+          Logger.debug(`[ShareController] Found share playback session ${shareSessionIdCookie}`)
           // If ?t was provided, override the cached currentTime
           if (startTime > 0 && startTime < playbackSession.duration) {
             playbackSession.currentTime = startTime
@@ -65,12 +78,15 @@ class ShareController {
           ShareManager.closeSharePlaybackSession(playbackSession)
         }
       } else {
-        Logger.info(`[ShareController] Share playback session not found with id ${req.cookies.share_session_id}`)
-        if (!uuid.validate(req.cookies.share_session_id) || uuid.version(req.cookies.share_session_id) !== 4) {
-          Logger.warn(`[ShareController] Invalid share session id ${req.cookies.share_session_id}`)
+        Logger.info(`[ShareController] Share playback session not found with id ${shareSessionIdCookie}`)
+        if (!uuid.validate(shareSessionIdCookie) || uuid.version(shareSessionIdCookie) !== 4) {
+          Logger.warn(`[ShareController] Invalid share session id ${shareSessionIdCookie}`)
           res.clearCookie('share_session_id')
         }
       }
+    } else if (req.cookies?.share_session_id) {
+      Logger.warn(`[ShareController] Invalid share session id ${req.cookies.share_session_id}`)
+      res.clearCookie('share_session_id')
     }
 
     try {
@@ -100,7 +116,7 @@ class ShareController {
         startTime = 0
       }
 
-      const shareSessionId = req.cookies.share_session_id || uuid.v4()
+      const shareSessionId = getShareSessionId(req) || uuid.v4()
       const clientDeviceInfo = {
         clientName: 'Abs Web Share',
         deviceId: shareSessionId
@@ -138,7 +154,8 @@ class ShareController {
    * @param {Response} res
    */
   async getMediaItemShareCoverImage(req, res) {
-    if (!req.cookies.share_session_id) {
+    const shareSessionId = getShareSessionId(req)
+    if (!shareSessionId) {
       return res.status(404).send('Share session not set')
     }
 
@@ -146,10 +163,10 @@ class ShareController {
 
     const mediaItemShare = ShareManager.findBySlug(slug)
     if (!mediaItemShare) {
-      return res.status(404)
+      return res.sendStatus(404)
     }
 
-    const playbackSession = ShareManager.findPlaybackSessionBySessionId(req.cookies.share_session_id)
+    const playbackSession = ShareManager.findPlaybackSessionBySessionId(shareSessionId)
     if (!playbackSession || playbackSession.mediaItemShareId !== mediaItemShare.id) {
       return res.status(404).send('Share session not found')
     }
@@ -178,7 +195,8 @@ class ShareController {
    * @param {Response} res
    */
   async getMediaItemShareAudioTrack(req, res) {
-    if (!req.cookies.share_session_id) {
+    const shareSessionId = getShareSessionId(req)
+    if (!shareSessionId) {
       return res.status(404).send('Share session not set')
     }
 
@@ -186,10 +204,10 @@ class ShareController {
 
     const mediaItemShare = ShareManager.findBySlug(slug)
     if (!mediaItemShare) {
-      return res.status(404)
+      return res.sendStatus(404)
     }
 
-    const playbackSession = ShareManager.findPlaybackSessionBySessionId(req.cookies.share_session_id)
+    const playbackSession = ShareManager.findPlaybackSessionBySessionId(shareSessionId)
     if (!playbackSession || playbackSession.mediaItemShareId !== mediaItemShare.id) {
       return res.status(404).send('Share session not found')
     }
@@ -224,20 +242,21 @@ class ShareController {
    * @param {Response} res
    */
   async downloadMediaItemShare(req, res) {
-    if (!req.cookies.share_session_id) {
+    const shareSessionId = getShareSessionId(req)
+    if (!shareSessionId) {
       return res.status(404).send('Share session not set')
     }
 
     const { slug } = req.params
     const mediaItemShare = ShareManager.findBySlug(slug)
     if (!mediaItemShare) {
-      return res.status(404)
+      return res.sendStatus(404)
     }
     if (!mediaItemShare.isDownloadable) {
       return res.status(403).send('Download is not allowed for this item')
     }
 
-    const playbackSession = ShareManager.findPlaybackSessionBySessionId(req.cookies.share_session_id)
+    const playbackSession = ShareManager.findPlaybackSessionBySessionId(shareSessionId)
     if (!playbackSession || playbackSession.mediaItemShareId !== mediaItemShare.id) {
       return res.status(404).send('Share session not found')
     }
@@ -283,29 +302,30 @@ class ShareController {
    * @param {Response} res
    */
   async updateMediaItemShareProgress(req, res) {
-    if (!req.cookies.share_session_id) {
+    const shareSessionId = getShareSessionId(req)
+    if (!shareSessionId) {
       return res.status(404).send('Share session not set')
     }
 
     const { slug } = req.params
-    const { currentTime } = req.body
-    if (currentTime === null || isNaN(currentTime) || currentTime < 0) {
+    const currentTime = req.body?.currentTime
+    if (currentTime === null || typeof currentTime === 'object' || isNaN(currentTime) || currentTime < 0) {
       return res.status(400).send('Invalid current time')
     }
 
     const mediaItemShare = ShareManager.findBySlug(slug)
     if (!mediaItemShare) {
-      return res.status(404)
+      return res.sendStatus(404)
     }
 
-    const playbackSession = ShareManager.findPlaybackSessionBySessionId(req.cookies.share_session_id)
+    const playbackSession = ShareManager.findPlaybackSessionBySessionId(shareSessionId)
     if (!playbackSession || playbackSession.mediaItemShareId !== mediaItemShare.id) {
       return res.status(404).send('Share session not found')
     }
 
     playbackSession.currentTime = Math.min(currentTime, playbackSession.duration)
     playbackSession.updatedAt = Date.now()
-    Logger.debug(`[ShareController] Update share playback session ${req.cookies.share_session_id} currentTime: ${playbackSession.currentTime}`)
+    Logger.debug(`[ShareController] Update share playback session ${shareSessionId} currentTime: ${playbackSession.currentTime}`)
     res.sendStatus(204)
   }
 

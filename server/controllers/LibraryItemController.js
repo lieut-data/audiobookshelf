@@ -8,7 +8,8 @@ const SocketAuthority = require('../SocketAuthority')
 const Database = require('../Database')
 
 const zipHelpers = require('../utils/zipHelpers')
-const { reqSupportsWebp, clampPositiveInt } = require('../utils/index')
+const { reqSupportsWebp, clampPositiveInt, isUUID } = require('../utils/index')
+const globals = require('../utils/globals')
 const { ScanResult, AudioMimeType } = require('../utils/constants')
 const { getAudioMimeTypeFromExtname, encodeUriPath } = require('../utils/fileUtils')
 const LibraryItemScanner = require('../scanner/LibraryItemScanner')
@@ -335,6 +336,9 @@ class LibraryItemController {
   /**
    * PATCH: /api/items/:id/cover
    *
+   * This is used when updating the cover to a local image library file for the library item
+   * TODO: In the next API this should be using an inode or similar instead of a file path
+   *
    * @param {LibraryItemControllerRequest} req
    * @param {Response} res
    */
@@ -343,6 +347,7 @@ class LibraryItemController {
       return res.status(400).send('Invalid request no cover path')
     }
 
+    // Must be a cover file path inside the libraryFiles array
     const validationResult = await CoverManager.validateCoverPath(req.body.cover, req.libraryItem)
     if (validationResult.error) {
       return res.status(500).send(validationResult.error)
@@ -402,7 +407,7 @@ class LibraryItemController {
     if (req.query.ts) res.set('Cache-Control', 'private, max-age=86400')
 
     const libraryItemId = req.params.id
-    if (!libraryItemId) {
+    if (!isUUID(libraryItemId)) {
       return res.sendStatus(400)
     }
 
@@ -410,6 +415,11 @@ class LibraryItemController {
       const coverPath = await Database.libraryItemModel.getCoverPath(libraryItemId)
       if (!coverPath || !(await fs.pathExists(coverPath))) {
         return res.sendStatus(404)
+      }
+      const coverExt = Path.extname(coverPath).slice(1).toLowerCase()
+      if (!globals.SupportedImageTypes.includes(coverExt)) {
+        Logger.warn(`[LibraryItemController] Raw cover for "${libraryItemId}" has unsupported extension "${coverExt}"`)
+        return res.sendStatus(400)
       }
       // any value
       if (global.XAccel) {
@@ -422,8 +432,8 @@ class LibraryItemController {
 
     const options = {
       format: format || (reqSupportsWebp(req) ? 'webp' : 'jpeg'),
-      height: clampPositiveInt(height ? parseInt(height) : null, 4096),
-      width: clampPositiveInt(width ? parseInt(width) : null, 4096)
+      height: clampPositiveInt(height, 4096),
+      width: clampPositiveInt(width, 4096)
     }
     return CacheManager.handleCoverCache(res, libraryItemId, options)
   }
@@ -776,6 +786,10 @@ class LibraryItemController {
       return res.sendStatus(400)
     }
 
+    if (!ensureUserCanAccessLibraryItemsForBatch(req, res, libraryItems)) {
+      return
+    }
+
     res.sendStatus(200)
 
     const reqBodyOptions = req.body.options || {}
@@ -827,10 +841,18 @@ class LibraryItemController {
       where: {
         id: req.body.libraryItemIds
       },
-      attributes: ['id', 'libraryId', 'isFile']
+      attributes: ['id', 'mediaId', 'libraryId', 'isFile', 'mediaType'],
+      include: [
+        { model: Database.bookModel, attributes: ['id', 'explicit', 'tags'] },
+        { model: Database.podcastModel, attributes: ['id', 'explicit', 'tags'] }
+      ]
     })
     if (!libraryItems?.length) {
       return res.sendStatus(400)
+    }
+
+    if (!ensureUserCanAccessLibraryItemsForBatch(req, res, libraryItems)) {
+      return
     }
 
     res.sendStatus(200)
